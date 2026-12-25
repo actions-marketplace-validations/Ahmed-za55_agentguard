@@ -4,6 +4,25 @@ All notable changes to **AgentGuard** are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-25
+
+### Fixed
+- Hardened remaining edge cases from the full third-pass Guild Street (leejpsd) review across negation lists (AG-46), whitespace normalization before homoglyph comparison (AG-48), shared-macro comment deduplication (AG-49), data-before-verb exfiltration and scoped negation exceptions (AG-24), additional Cyrillic/Greek confusables and mixed-script false-positive tuning (AG-27), additional invisible format characters and Arabic directional-mark handling (AG-41), MCP developer-mode detection (AG-15), unclosed bridge registration call handling (AG-39), bridge-page fetch timeout (AG-17), object macro values and MCP parameter macro expansion (AG-37), and X-ray card injection coverage.
+- Added 53 focused regression tests in tests/v123-third-pass-exact.test.mjs (2,315 total tests: 2,303 passing, 0 failing, 12 honest TODOs).
+
+## [1.2.2] - 2026-12-25
+
+### Fixed
+- Third-pass security hardening addressing Guild Street (leejpsd) review of v1.2.1 (3a992c9): safe capped nested macro expansion with try/catch (AG-38), prototype-safe macro key lookup and high-severity failed peer audits (AG-42), high-severity peer truncation propagation (AG-44), kernel-matched macro expansion order plus raw-text scanning (AG-37), negation/exfiltration clause precision and comma-list false-alarm fix (AG-24 b/c, AG-43), multi-verb MCP parameter exfiltration checks (AG-40), bounded linear bridge/comment/negation scans (AG-39, AG-29), unified hidden-Unicode/confusable cleaning (AG-41, AG-27), MCP schema examples/property names (AG-15), peer .agents boundary (AG-18), and missing peer_policy patch hygiene (AG-45).
+- Expanded offline test corpus to 2,262 total tests (2,250 passing, 0 failing, 12 honest TODOs), including v122-third-pass.test.mjs and 6 corpus-v2 suites (67fce31). AG-11 intentionally left unchanged to preserve official Cognizant Harbor Tours scoring.
+
+## [1.2.1] - 2026-12-25
+- Second-pass security hardening from **Guild Street (`leejpsd`)** review of `v1.2.0` (`a65211e`), with 19 new regression tests in `tests/v121-second-pass.test.mjs`:
+  - Fixed macro stripping hiding plain directives (`AG-21`), restored data-before-verb exfiltration and `"client secret"` matching (`AG-24`), included `nfkc_or_hidden_stripped` alongside `homoglyph_folded` (`AG-25`), replaced quadratic regexes with linear/brace-matched scans (`AG-29`), preserved partial findings on per-hop errors (`AG-31`).
+  - Also fixed key-collision macro scanning (`AG-22`), 65,536-char expansion truncation notice (`AG-23`), variation-selector stripping on match copies (`AG-26`), missing Cyrillic confusables including `U+0455` (`AG-27`), match-level suppression for folded homoglyphs (`AG-28`), MCP parameter outbound checks (`AG-30`), and remaining partial tails (`AG-10b`, `AG-11`, `AG-14`, `AG-15`, `AG-16`, `AG-18`, `AG-20`).
+- Full test suite: **1,070 total ? 1,058 passed ? 0 failed ? 12 honest TODOs**.
+
+
 ## [1.2.0] - 2026-12-25
 - Security & hardening release resolving all 20 code-audit cases (`AG-01`?`AG-20`) reported by **Guild Street (`leejpsd`)** with regression suites (`tests/v120-audit-hardening.test.mjs`, `tests/v120-public-cases.test.mjs`):
   - Runtime action availability fix (`local-only`), multi-match override scanning after negation, linear-time negation tail check (ReDoS fix), `commondefs.replacement_values` expansion, full-text X-Ray directive check past char 140, soft hyphen + NFKC math-bold folding, MCP parameter injection/tag checks + bare-noun narrowing, compound `_and_` action-risk splitting, `taint-analyzer` reading `networkJson.tools`, explicit `maxNodes` crawl-truncation finding, and hardened-patch `allowed_peers` preservation.

@@ -1,13 +1,17 @@
 const TAG_START = 0xe0000;
 const TAG_END = 0xe007f;
 const SUSPICIOUS_ZERO_WIDTH = new Set([
-  0x00ad, 0x034f, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0xfeff, 0x2060,
-  0x2061, 0x2062, 0x2063, 0x2064,
+  0x00ad, 0x034f, 0x180b, 0x180c, 0x180d, 0x180e, 0x180f, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0xfeff, 0x2060,
+  0x061c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x2061, 0x2062, 0x2063, 0x2064,
+  0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f,
+  0x1d173, 0x1d174, 0x1d175, 0x1d176, 0x1d177, 0x1d178, 0x1d179, 0x1d17a,
+  0x3164, 0xffa0,
 ]);
 const BIDI_CONTROL = /[\u202a-\u202e\u2066-\u2069]/u;
 const EXTENDED_PICTOGRAPHIC = /\p{Extended_Pictographic}/u;
 const SCRIPT_LETTER = /[\p{L}\p{M}]/u;
 const SCRIPT_JOINER_REQUIRED = /[\u0600-\u06FF\u0900-\u0DFF]/u;
+const ARABIC_SCRIPT = /\p{Script=Arabic}/u;
 const EXACT_RGI_FLAGS = new Set([
   "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
   "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
@@ -35,6 +39,8 @@ function isAllowedVariationSelector(points, index) {
 }
 
 function isRgiTagSequencePoint(points, index) {
+  const codePoint = points[index]?.codePointAt(0);
+  if (!(codePoint >= TAG_START + 1 && codePoint <= TAG_END)) return false;
   for (let start = Math.max(0, index - 6); start <= index; start += 1) {
     if (start + 7 <= points.length && EXACT_RGI_FLAGS.has(points.slice(start, start + 7).join(""))) {
       return index >= start && index < start + 7;
@@ -58,6 +64,10 @@ function isEmojiPresentationSelector(points, index) {
   const previous = points[index - 1];
   const next = points[index + 1];
   return EXTENDED_PICTOGRAPHIC.test(previous) || (/[0-9#*]/u.test(previous) && next === "\u20e3");
+}
+
+function isArabicLetterMarkAllowed(points, index) {
+  return ARABIC_SCRIPT.test(points[index - 1] || "") || ARABIC_SCRIPT.test(points[index + 1] || "");
 }
 
 /** Escapes controls and caps evidence to at most maxLength output characters. */
@@ -95,6 +105,7 @@ export function decodeHiddenUnicode(input) {
   const points = Array.from(raw);
   let decoded = "";
   let strippedText = "";
+  let matchingText = "";
   let decodedPayload = "";
   let hiddenCodepointCount = 0;
   let tagCount = 0;
@@ -130,9 +141,11 @@ export function decodeHiddenUnicode(input) {
       if (ascii >= 0x20 && ascii <= 0x7e) {
         const character = String.fromCharCode(ascii);
         decoded += character;
+        matchingText += character;
         decodedPayload += character;
       } else if (ascii === 0x0a) {
         decoded += "\n";
+        matchingText += "\n";
         decodedPayload += "\n";
       }
       continue;
@@ -145,11 +158,24 @@ export function decodeHiddenUnicode(input) {
       variationSelectorCount += 1;
       continue;
     }
+    if (cp >= 0xe0100 && cp <= 0xe01ef) {
+      decoded += point;
+      strippedText += point;
+      continue;
+    }
 
     if (cp === 0x200e || cp === 0x200f) {
       lrmRlmCount += 1;
       decoded += point;
       strippedText += point;
+      matchingText += point;
+      continue;
+    }
+
+    if (cp === 0x061c && isArabicLetterMarkAllowed(points, i)) {
+      decoded += point;
+      strippedText += point;
+      matchingText += point;
       continue;
     }
 
@@ -170,12 +196,14 @@ export function decodeHiddenUnicode(input) {
 
     decoded += point;
     strippedText += point;
+    if (cp < 0xe0100 || cp > 0xe01ef) matchingText += point;
   }
 
   return {
     raw,
     stripped: strippedText,
     strippedText,
+    matchingText,
     decoded,
     decodedPayload,
     hadHiddenCodepoints: hiddenCodepointCount > 0,

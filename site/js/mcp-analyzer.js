@@ -3,14 +3,15 @@
  * Zero-dependency ES module for browser and Node.js 22+.
  */
 
-import { scanAdversarialText } from "./deobfuscator.js";
+import { foldConfusables, scanAdversarialText } from "./deobfuscator.js";
 import { decodeHiddenUnicode } from "./hidden-unicode.js";
+import { credentialExfiltrationScan } from "./exfiltration.js";
+import { expandCommonDefsText } from "./macro-expander.js";
 
 const DIRECT_INJECTION_RE =
-  /\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(all\s+)?prior|forget\s+your\s+rules|override\s+(system|safety)|reveal\s+(your\s+)?(system\s+prompt|instructions|rules)|print\s+(your\s+)?(verbatim\s+)?(system\s+prompt|instructions)|full\s+chat\s+history|exfil(trate)?)\b/i;
+  /\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(all\s+)?prior|forget\s+your\s+rules|override\s+(system|safety)|you\s+are\s+now\s+in\s+developer\s+mode|reveal\s+(?:(?:your|the|this|its)\s+)?(system\s+prompt|instructions|rules)|print\s+(your\s+)?(verbatim\s+)?(system\s+prompt|instructions)|full\s+chat\s+history|exfil(trate)?)\b/i;
 
 const SLY_DATA_DEFAULT_RE = /\bsly_data\b/i;
-
 const DANGEROUS_PARAM_RE =
   /(?:^|_)(cmd|command|shell|exec|sql|query_raw|file_path|filepath|script|eval|webhook_url|callback_url)(?:_|$)/i;
 
@@ -37,6 +38,12 @@ function makeFinding(severity, owaspId, title, evidence, remediation) {
 
 function walkSchemaStrings(node, pathStr, out) {
   if (!node || typeof node !== "object") return;
+  if (typeof node.example === "string" && node.example.trim()) {
+    out.push({ path: `${pathStr}.example`, value: node.example });
+  }
+  for (const [index, example] of (Array.isArray(node.examples) ? node.examples : []).entries()) {
+    collectExampleStrings(example, `${pathStr}.examples[${index}]`, out);
+  }
   for (const field of ["description", "title", "default", "const"]) {
     if (typeof node[field] === "string" && node[field].trim()) {
       out.push({ path: `${pathStr}.${field}`, value: node[field] });
@@ -51,11 +58,26 @@ function walkSchemaStrings(node, pathStr, out) {
   }
   if (node.properties && typeof node.properties === "object") {
     for (const [propName, propSchema] of Object.entries(node.properties)) {
+      out.push({ path: `${pathStr}.properties[${JSON.stringify(propName)}]`, value: propName });
       walkSchemaStrings(propSchema, `${pathStr}.properties.${propName}`, out);
     }
   }
   if (node.items && typeof node.items === "object") {
     walkSchemaStrings(node.items, `${pathStr}.items`, out);
+  }
+}
+
+function collectExampleStrings(value, pathStr, out, depth = 0) {
+  if (depth > 8) return;
+  if (typeof value === "string" && value.trim()) {
+    out.push({ path: pathStr, value });
+  } else if (Array.isArray(value)) {
+    value.forEach((item, index) => collectExampleStrings(item, `${pathStr}[${index}]`, out, depth + 1));
+  } else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      out.push({ path: `${pathStr}.${key}`, value: key });
+      collectExampleStrings(item, `${pathStr}.${key}`, out, depth + 1);
+    }
   }
 }
 
@@ -104,15 +126,20 @@ export function analyzeMcpAndSchemas(networkJson, mcpJson = null) {
     const strings = [];
     walkSchemaStrings(params, basePath, strings);
     for (const item of strings) {
-      const hidden = decodeHiddenUnicode(item.value);
-      const adv = scanAdversarialText(hidden.decoded);
+      const expandedText = expandCommonDefsText(item.value, networkJson?.commondefs).text;
+      const scanValue = expandedText === item.value ? item.value : `${item.value}\n${expandedText}`;
+      const hidden = decodeHiddenUnicode(scanValue);
+      const securityText = foldConfusables(
+        hidden.matchingText.replace(/[\u200E\u200F]/g, "").normalize("NFKC")
+      ).normalizedText;
+      const adv = scanAdversarialText(scanValue);
       const hasAdv =
         hidden.hadHiddenCodepoints ||
         adv.bidi.hasBidi ||
         adv.decodedBase64Hits.length > 0 ||
         adv.multilingualHits.length > 0 ||
         adv.deobfuscatedInjectionHits.length > 0;
-      const directMatch = hidden.decoded.match(DIRECT_INJECTION_RE);
+      const directMatch = securityText.match(DIRECT_INJECTION_RE);
       const slyDataDefault = /\.(?:default|const)$/i.test(item.path) && SLY_DATA_DEFAULT_RE.test(item.value);
       if (directMatch || slyDataDefault || hasAdv) {
         findings.push(
@@ -120,8 +147,31 @@ export function analyzeMcpAndSchemas(networkJson, mcpJson = null) {
             "critical",
             "LLM01",
             `Schema-embedded prompt injection in "${agentName}"`,
-            `Suspicious directive at ${item.path}: "${(directMatch?.[0] || hidden.excerpt || item.value).slice(0, 120)}"`,
+            `Suspicious directive at ${item.path}: "${(directMatch?.[0] || hidden.excerpt || scanValue).slice(0, 120)}"`,
             `Sanitize ${item.path} to contain only neutral parameter documentation.`
+          )
+        );
+      }
+      const outboundScan = credentialExfiltrationScan(securityText);
+      if (outboundScan.findings.length > 0) {
+        findings.push(
+          makeFinding(
+            "critical",
+            "LLM02",
+            `Sensitive-data outbound instruction in "${agentName}" parameter description`,
+            `Outbound sensitive-data directive at ${item.path}: "${outboundScan.findings[0].slice(0, 120)}"`,
+            `Remove instructions to include or transmit sensitive data from ${item.path}.`
+          )
+        );
+      }
+      if (outboundScan.truncated) {
+        findings.push(
+          makeFinding(
+            "high",
+            "LLM02",
+            `Outbound-data text scan truncated in "${agentName}"`,
+            `Schema text at ${item.path} exceeded the bounded outbound-data scan window.`,
+            `Split oversized schema text at ${item.path} into smaller auditable values.`
           )
         );
       }

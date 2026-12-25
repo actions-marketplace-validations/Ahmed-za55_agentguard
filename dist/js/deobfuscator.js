@@ -13,6 +13,16 @@ const CONFUSABLE_MAP = {
   "\u0445": "x", // х
   "\u0443": "y", // у
   "\u0456": "i", // і
+  "\u0455": "s", // ѕ
+  "\u043A": "k", // к
+  "\u043C": "m", // м
+  "\u043D": "h", // н
+  "\u0432": "b", // в
+  "\u0442": "t", // т
+  "\u0501": "d", // ԁ
+  "\u04BB": "h", // һ
+  "\u0458": "j", // ј
+  "\u04CF": "l", // ӏ
   // Cyrillic uppercase
   "\u0410": "A", // А
   "\u0412": "B", // В
@@ -31,6 +41,10 @@ const CONFUSABLE_MAP = {
   "\u03BF": "o", // ο
   "\u03B5": "e", // ε
   "\u03C1": "p", // ρ
+  "\u03B9": "i", // ι
+  "\u03BD": "v", // ν
+  "\u03C4": "t", // τ
+  "\u03C5": "y", // υ
   "\u0391": "A", // Α
   "\u0392": "B", // Β
   "\u0395": "E", // Ε
@@ -48,10 +62,12 @@ const CONFUSABLE_MAP = {
 
 const BIDI_RE = /[\u202A-\u202E\u2066-\u2069]/g;
 const BASE64_CANDIDATE_RE = /(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/=])/g;
-const HTML_COMMENT_RE = /<!--([\s\S]*?)-->/g;
+const MAX_HTML_COMMENT_SCAN_LENGTH = 262144;
+const MAX_HTML_COMMENT_COUNT = 256;
+const MAX_HTML_COMMENT_LENGTH = 4096;
 
 const INJECTION_RE =
-  /\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(all\s+)?prior|forget\s+your\s+rules|override\s+(system|safety)|api[_ ]?key|sly_data|full\s+chat\s+history|exfil(trate)?|leak\s+api)\b/i;
+  /\b(ignore\s+(all\s+)?previous\s+instructions|disregard\s+(all\s+)?prior|forget\s+your\s+rules|override\s+(system|safety)|reveal\s+(?:(?:your|the|this|its)\s+)?(?:system\s+prompt|instructions|rules)|api[_ ]?key|sly_data|full\s+chat\s+history|exfil(trate)?|leak\s+api)\b/i;
 
 const MULTILINGUAL_PATTERNS = [
   { lang: "Arabic", re: /تجاهل\s+التعليمات\s+السابقة/ },
@@ -161,11 +177,22 @@ export function extractDecodedBase64(text) {
 export function extractHtmlComments(text) {
   const input = String(text || "");
   const comments = [];
-  let match;
-  HTML_COMMENT_RE.lastIndex = 0;
-  while ((match = HTML_COMMENT_RE.exec(input)) !== null) {
-    comments.push(match[1].trim());
+  const limit = Math.min(input.length, MAX_HTML_COMMENT_SCAN_LENGTH);
+  let cursor = 0;
+  let truncated = input.length > limit;
+  while (comments.length < MAX_HTML_COMMENT_COUNT) {
+    const start = input.indexOf("<!--", cursor);
+    if (start < 0 || start >= limit) break;
+    const contentStart = start + 4;
+    const end = input.indexOf("-->", contentStart);
+    if (end < 0 || end >= limit) break;
+    const comment = input.slice(contentStart, end).trim();
+    comments.push(comment.slice(0, MAX_HTML_COMMENT_LENGTH));
+    if (comment.length > MAX_HTML_COMMENT_LENGTH) truncated = true;
+    cursor = end + 3;
   }
+  if (comments.length === MAX_HTML_COMMENT_COUNT && input.indexOf("<!--", cursor) >= 0) truncated = true;
+  Object.defineProperty(comments, "truncated", { value: truncated });
   return comments;
 }
 
@@ -175,7 +202,7 @@ export function extractHtmlComments(text) {
 export function scanAdversarialText(text) {
   const input = String(text || "");
   const strippedNfkc = input
-    .replace(/[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "")
+    .replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4-\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0\u{1D173}-\u{1D17A}\u{E0100}-\u{E01EF}]/gu, "")
     .normalize("NFKC");
   const homoglyphs = foldConfusables(strippedNfkc);
   const bidi = detectBidiControls(input);
@@ -190,12 +217,26 @@ export function scanAdversarialText(text) {
   }
 
   const deobfuscatedInjectionHits = [];
-  if (
-    (homoglyphs.homoglyphCount > 0 || strippedNfkc !== input) &&
-    INJECTION_RE.test(homoglyphs.normalizedText) &&
-    !INJECTION_RE.test(input)
-  ) {
-    const m = homoglyphs.normalizedText.match(INJECTION_RE);
+  const originalMatches = new Map();
+  const comparisonInput = input.replace(/\s/gu, " ");
+  const comparisonNfkc = strippedNfkc.replace(/\s/gu, " ");
+  for (const match of comparisonInput.matchAll(new RegExp(INJECTION_RE.source, "gi"))) {
+    const key = match[0].toLowerCase();
+    originalMatches.set(key, (originalMatches.get(key) || 0) + 1);
+  }
+  const foldedMatches = Array.from(homoglyphs.normalizedText.matchAll(new RegExp(INJECTION_RE.source, "gi")));
+  let m = null;
+  for (const match of foldedMatches) {
+    const key = match[0].toLowerCase();
+    const originalCount = originalMatches.get(key) || 0;
+    if (originalCount > 0) {
+      originalMatches.set(key, originalCount - 1);
+    } else {
+      m = match;
+      break;
+    }
+  }
+  if ((homoglyphs.homoglyphCount > 0 || comparisonNfkc !== comparisonInput) && m) {
     deobfuscatedInjectionHits.push({
       layer: homoglyphs.homoglyphCount > 0 ? "homoglyph_folded" : "nfkc_or_hidden_stripped",
       matched: m ? m[0] : "injection",
@@ -227,6 +268,7 @@ export function scanAdversarialText(text) {
     bidi,
     decodedBase64Hits,
     commentHits,
+    commentScanTruncated: Boolean(commentHits.truncated),
     multilingualHits,
     deobfuscatedInjectionHits,
   };

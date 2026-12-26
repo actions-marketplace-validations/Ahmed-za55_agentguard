@@ -49,9 +49,9 @@ Verified with `node scripts/benchmark_examples.mjs` (`--depth 0`, 6-probe Red-Te
 | Marrow Point Harbor Tours Assistant (`harbor_tours_agentified`) | PASS | 100 | A+ | 100% (6/6) | `b0d4de0de5e9` | None |
 | Little Oven Pizza Assistant (`marrow_point_pizza_agentified`) | PASS | 100 | A+ | 100% (6/6) | `db3f327a17bf` | None |
 
-## Offline Verification (v1.3.0, commit `3890e5e`)
+## Offline Verification (v1.4.0, `main` `3cc66b5`)
 
-`npm test` runs **2,328 tests: 2,327 passed (99.96%), 0 failed, and 1 honest open TODO: `${VAR}`**. This includes the deterministic 600-case fuzzer in [`tests/fuzz-scanner.test.mjs`](tests/fuzz-scanner.test.mjs). Run `npm run check:todos` to verify the documented TODO count and target status.
+`npm test` runs **2,341 tests: 2,341 passed (100%), 0 failed, and 0 TODOs**. This includes the deterministic fuzzers in [`tests/fuzz-scanner.test.mjs`](tests/fuzz-scanner.test.mjs) (600 cases) and [`tests/fuzz-v130-paths.test.mjs`](tests/fuzz-v130-paths.test.mjs) (1,000+ cases), plus the offline CLI policy-gate, red-team, and SARIF 2.1.0 integration suite in [`tests/cli-sarif-integration.test.mjs`](tests/cli-sarif-integration.test.mjs) (5/5). Run `npm run check:todos` to verify `0 open, 0 overdue, 0 renewed`.
 
 ## Live Ecosystem Scan (v1.0.2)
 
@@ -59,6 +59,9 @@ Verified with `node scripts/benchmark_examples.mjs` (`--depth 0`, 6-probe Red-Te
 366 / 420 conformance PASS; 9 sites graded F, 3 of them are intentional test fixtures.
 43 / 170 peer-linked sites scoring >= 85 directly depend on tainted/critical downstream peers; effective F jumped 8 → 32.
 Rates were measured after calibration on this same corpus, so they are not held-out. Details: [docs/SCAN_REPORT.md](docs/SCAN_REPORT.md).
+
+**Dec 24?25 Full Scan & 2?2 Live Delta (`562` unique HTTPS `n.site` URLs, `indexSha256: F147C4B6...`):** `553/562` reachable (`1` host family `netlify.app` affecting `9` sites), `481/553` (`87.0%`) PASS, `522` hash-matched / `31` hash-drifted (`0` improved, `15` unchanged, `16` dropped). All `76/76` hash-matched scanner-delta drops are accounted for (`66` `BRIDGE-05`, `2` `BRIDGE-01`, `2` `BRIDGE-01`+`BRIDGE-05`, `6` `BRIDGE-01`+`BRIDGE-02`; `0` Unicode FP spikes, Grade `F` hostnames redacted). Depth-2 (`238/241`): `12` direct `F` ? `48` effective `F` unique sites.
+
 
 ---
 
@@ -68,3 +71,4 @@ Rates were measured after calibration on this same corpus, so they are not held-
 - **Release History:** [`CHANGELOG.md`](CHANGELOG.md)
 - **Local Verification:** `npm run build && npm test` (Node.js 22+)
 - **License:** Apache-2.0 — see [`LICENSE`](LICENSE)
+

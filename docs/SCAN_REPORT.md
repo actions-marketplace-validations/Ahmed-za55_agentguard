@@ -99,3 +99,57 @@ For repeatability, 6 sites were reachable across both immediate back-to-back run
 | High-only | 30 | 62.5% |
 
 - **Offline Test Corpus:** See [`docs/TEST_CORPUS.md`](TEST_CORPUS.md) — `1,019 / 1,031 (98.8%)` passing (`12 known gaps, 0 silent`), kept explicitly separate from live website scans.
+
+## Dec 25, 2026 2×2 Live Delta (v1.1.1 05a2fff vs main 62f9cd8)
+
+The copied Dec 25 runner retained a cosmetic header label while executing `main` at `62f9cd8`; this comparison uses the pinned `index-dec24.json`, SHA-256 `F147C4B663036AE3EFE7E356B740DE4812F0EDC0CBF49500EFA59F131B627080` (`562` unique HTTPS `n.site` URLs).
+
+### Depth-0 Summary
+
+| Metric | v1.1.1 (`05a2fff`) | main (`62f9cd8`) |
+| :--- | :---: | :---: |
+| Reachable | `553 / 562` | `553 / 562` |
+| Timeouts (kept separate from failures) | `9` | `9` |
+| Conformance | `481 PASS / 72 FAIL` | `481 PASS / 72 FAIL` |
+| Direct hidden-Unicode traps | `3` | `3` |
+| `unknownModeSites` | `25` | `25` |
+| Grades | `A+ 296 · A 76 · B 73 · C 56 · D 36 · F 16` | `A+ 222 · A 146 · B 68 · C 59 · D 37 · F 21` |
+
+| Per-site snapshot status | Sites | Delta handling |
+| :--- | :---: | :--- |
+| `snapshot_hash_matched: true` | `522` | Included in scanner delta |
+| Hash-drifted sites (`snapshot_hash_matched: false`) | `31` (`16` with score drops) | Separate site-drift counter; excluded from scanner delta and kept separate from `9` timeouts |
+| Unavailable (timeouts) | `9` | Kept separate; no scanner delta |
+
+| Transition | Sites | Detail |
+| :--- | :---: | :--- |
+| Improved | `3` | All hash-matched |
+| Unchanged | `458` | — |
+| Regressed | `92` | `76` hash-matched scanner delta; `16` hash-changed site drift |
+| Reachability flips | `0` | — |
+
+Grade transitions: `A+ 296→222 (-74)`, `A 76→146 (+70)`, `B 73→68 (-5)`, `C 56→59 (+3)`, `D 36→37 (+1)`, `F 16→21 (+5)`.
+
+The hash-matched drops are real catches, with no Unicode false-positive spike. Their exact score-delta breakdown is:
+
+- `-7` score delta (spot-checked `[medium] BRIDGE-05`): `66` sites
+- `-22` score delta (spot-checked `[critical] BRIDGE-01`): `2` sites
+- `-29` score delta (spot-checked `[critical] BRIDGE-01` + `[medium] BRIDGE-05`): `2` sites
+- `-36` score delta (all 6 live-verified as `[critical] BRIDGE-01` `-22` + `[high] BRIDGE-02` `-14`; Grade F hostnames redacted): **6 sites**
+- Other / remainder: `0` sites (sum = `76/76`)
+
+This breakdown is limited to the `76` hash-matched scanner-delta drops. The separate hash-drift counter above records all `31` hash-drifted sites, including `16` with score drops; the `9` timeouts remain separate and have no scanner delta.
+
+### Depth-2 Summary (`241` targeted, `238` completed, `3` errors)
+
+| Metric | Result |
+| :--- | :--- |
+| Direct grades | `A+ 91 / A 53 / B 28 / C 33 / D 21 / F 12` |
+| Effective grades | `A+ 59 / A 39 / B 37 / C 22 / D 33 / F 48` |
+| Score drops | `101` |
+| Clean direct scores `>=85` hiding downstream risk | `49` |
+| Sites with transitive hidden-Unicode findings | `11` |
+| Sites with transitive findings | `209` |
+| Errors (kept separate from completed scans) | `3` |
+
+The depth-2 change from `12` direct F to `48` effective F counts **unique sites, not findings**: each site is counted once among the `238` completed peer-linked sites.

@@ -7,7 +7,7 @@ const docsPath = join(root, "docs", "TEST_CORPUS.md");
 const testsPath = join(root, "tests");
 const changelogPath = join(root, "CHANGELOG.md");
 const packagePath = join(root, "package.json");
-const baseline = 12;
+const baseline = 1;
 
 const [docs, changelog, packageJson] = await Promise.all([
   readFile(docsPath, "utf8"),
@@ -111,7 +111,7 @@ for (const { target, id, reason } of rows) {
     if (!isRenewed && target.startsWith("v")) {
       throw new Error(`TODO ${id} reached target ${target} at package version ${packageJson.version}; renew it with a reason and new target.`);
     }
-    if (!isRenewed) overdue += 1;
+    overdue += 1;
   }
 }
 

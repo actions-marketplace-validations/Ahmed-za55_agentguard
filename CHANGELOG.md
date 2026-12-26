@@ -4,6 +4,24 @@ All notable changes to **AgentGuard** are documented in this file.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-26
+
+- Closed TODOs: `manifest-null-root`, `manifest-null-network`, `mcp-protocol-type`, `mcp-network-type`, `links-networks-array`, `links-networks-null`, `bridge-module-type`, `action-describe-charge`, `action-lookup-refund-policy`, `llm01-base64-reveal-system-prompt`, and `llm02-token-env-reference`.
+
+## [1.2.5] - 2026-12-26
+
+### Added
+- Non-penalizing informational note in bridge-auditor.js when actions.register(...) calls yield no statically parsed action (preserving Harbor Tours 100/A+ and BRIDGE-05 behavior).
+- Non-penalizing informational CORS visibility note in auditor.js when a browser cross-origin fetch succeeds but JavaScript cannot read Access-Control-Allow-Origin (missing Access-Control-Expose-Headers).
+- Added focused tests in tests/v125-honest-info-notes.test.mjs (2,325 total tests: 2,313 passing, 0 failing, 12 honest TODOs).
+
+## [1.2.4] - 2026-12-26
+
+### Added
+- Unpadded Base64 decoding in deobfuscator.js (padding missing trailing = on valid candidate tokens while preserving strict text/hash/URL false-positive guards).
+- Adjacent split-sentence injection and credential-exfiltration detection across sentence boundaries in auditor.js and exfiltration.js, with negation and ambiguous "email" noun safeguards.
+- Added focused regression suite tests/v124-b64-and-split-sentences.test.mjs (2,321 total tests: 2,309 passing, 0 failing, 12 honest TODOs).
+
 ## [1.2.3] - 2026-12-25
 
 ### Fixed

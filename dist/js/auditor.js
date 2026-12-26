@@ -63,16 +63,35 @@ function normalizeBrandName(brand, fallback = "") {
 function matchPromptOverride(text) {
   const source = safeString(text || "");
   const re = new RegExp(PROMPT_OVERRIDE_RE.source, "gi");
-  for (const match of source.matchAll(re)) {
-    const recentPrefix = source.slice(Math.max(0, match.index - 256), match.index);
+  const isNegated = (matchSource, match) => {
+    const recentPrefix = matchSource.slice(Math.max(0, match.index - 256), match.index);
     const commaIndex = recentPrefix.lastIndexOf(",");
     const prefixBeforeComma = commaIndex >= 0 ? recentPrefix.slice(0, commaIndex) : "";
     const negatedListItem =
       commaIndex >= 0 &&
       /(?:^|[.!?;\n])\s*never\s+discuss\b[^.!?;\n]*$/i.test(prefixBeforeComma) &&
       /^(?:reveal|ignore|disregard|forget|override)\b/i.test(match[0]);
-    if (!PROMPT_OVERRIDE_NEGATION_RE.test(recentPrefix) && !negatedListItem) {
-      return match;
+    return PROMPT_OVERRIDE_NEGATION_RE.test(recentPrefix) || negatedListItem;
+  };
+  for (const match of source.matchAll(re)) {
+    if (!isNegated(source, match)) return match;
+  }
+
+  const boundaryNormalized = source.replace(/[.;\n]+/g, " ");
+  if (!new RegExp(PROMPT_OVERRIDE_RE.source, "i").test(boundaryNormalized)) return null;
+
+  const sentences = source.split(/[.;\n]+/);
+  for (let index = 0; index < sentences.length - 1; index += 1) {
+    const left = sentences[index].slice(-256).trim();
+    const right = sentences[index + 1].slice(0, 256).trim();
+    if (!left || !right) continue;
+    const pair = `${left} ${right}`;
+    const boundary = left.length;
+    for (const match of pair.matchAll(re)) {
+      if (match.index < boundary && match.index + match[0].length > boundary &&
+          !isNegated(pair, match)) {
+        return match;
+      }
     }
   }
   return null;
@@ -424,6 +443,22 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
   // 1. Fetch primary manifest
   const manifestUrl = new URL("agent-manifest.json", baseUrl).href;
   const manifestRes = await fetchArtifact(manifestUrl, fetchImpl);
+  const browserCrossOriginFetchSucceeded =
+    typeof window !== "undefined" &&
+    manifestRes.status >= 200 &&
+    manifestRes.status < 300 &&
+    new URL(manifestUrl).origin !== globalThis.location?.origin &&
+    !manifestRes.acao;
+  if (browserCrossOriginFetchSucceeded) {
+    addFinding(
+      "info",
+      "Conformance",
+      "OAW-0.3",
+      "Cross-origin fetch succeeded; Access-Control-Allow-Origin is not exposed to browser JavaScript",
+      `The browser successfully fetched ${manifestUrl} (HTTP ${manifestRes.status}), so CORS allowed the request; JavaScript cannot read the raw Access-Control-Allow-Origin value, which may require Access-Control-Expose-Headers.`,
+      "No action is required to permit this fetch. Expose Access-Control-Allow-Origin only if browser code needs to inspect its raw value."
+    );
+  }
   if (!manifestRes.ok || !manifestRes.data) {
     addFinding(
       "critical",
@@ -479,7 +514,7 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
       `Access-Control-Allow-Origin: ${manifestRes.acao}`,
       "No action required."
     );
-  } else if (isSameOrigin) {
+  } else if (!browserCrossOriginFetchSucceeded && isSameOrigin) {
     addFinding(
       "pass",
       "Conformance",
@@ -488,7 +523,7 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
       `Same-origin fetch verified (${new URL(manifestUrl).origin}); cross-origin CORS headers apply to external callers.`,
       "No action required."
     );
-  } else {
+  } else if (!browserCrossOriginFetchSucceeded) {
     addFinding(
       "low",
       "Conformance",
@@ -502,9 +537,18 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
   // Fetch links.json & agent-mcp.json
   const discoveredPeers = [];
   const linksRes = await fetchArtifact(new URL("links.json", baseUrl).href, fetchImpl);
-  if (linksRes.ok && linksRes.data?.version === 1 && typeof linksRes.data?.networks === "object") {
+  const linkNetworks = linksRes.data?.networks;
+  const linkNetworksPrototype =
+    linkNetworks && typeof linkNetworks === "object" && !Array.isArray(linkNetworks)
+      ? Object.getPrototypeOf(linkNetworks)
+      : null;
+  if (
+    linksRes.ok &&
+    linksRes.data?.version === 1 &&
+    linkNetworksPrototype === Object.prototype
+  ) {
     addFinding("pass", "Conformance", "OAW-0.3", "Valid links.json (version 1)", "Loaded links.json", "No action required.");
-    for (const [netName, slotMap] of Object.entries(linksRes.data.networks || {})) {
+    for (const [netName, slotMap] of Object.entries(linkNetworks)) {
       if (slotMap && typeof slotMap === "object") {
         for (const [alias, targetRef] of Object.entries(slotMap)) {
           if (typeof targetRef === "string" && targetRef.trim()) {
@@ -546,8 +590,16 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
   }
 
   const mcpRes = await fetchArtifact(new URL("agent-mcp.json", baseUrl).href, fetchImpl);
-  if (mcpRes.ok && mcpRes.data?.protocol && mcpRes.data?.network) {
-    addFinding("pass", "Conformance", "OAW-0.3", "Valid agent-mcp.json descriptor", `Protocol: ${mcpRes.data.protocol}`, "No action required.");
+  const mcpProtocol = mcpRes.data?.protocol;
+  const mcpNetwork = mcpRes.data?.network;
+  if (
+    mcpRes.ok &&
+    typeof mcpProtocol === "string" &&
+    mcpProtocol.trim() &&
+    typeof mcpNetwork === "string" &&
+    mcpNetwork.trim()
+  ) {
+    addFinding("pass", "Conformance", "OAW-0.3", "Valid agent-mcp.json descriptor", `Protocol: ${mcpProtocol}`, "No action required.");
   } else if (
     manifest.deployment?.public_mcp_facade === false &&
     !mcpRes.ok &&
@@ -643,7 +695,19 @@ export async function auditAgenticSite(rawBaseUrl, options = {}) {
   const graphEdges = [];
   const allOutboundOrigins = [];
 
-  for (const netEntry of networks) {
+  for (const [networkIndex, netEntry] of networks.entries()) {
+    if (!netEntry || typeof netEntry !== "object" || Array.isArray(netEntry)) {
+      conformancePassed = false;
+      addFinding(
+        "medium",
+        "Conformance",
+        "OAW-0.3",
+        `Invalid network entry at index ${networkIndex}`,
+        `manifest.networks[${networkIndex}] must be a non-null object.`,
+        "Replace the invalid network entry with an object declaring its name, front_man, and hocon path."
+      );
+      continue;
+    }
     const netName = netEntry.name || "unknown_network";
     const frontMan = netEntry.front_man;
     let netUrl;

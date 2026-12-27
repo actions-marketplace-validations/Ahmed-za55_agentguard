@@ -32,9 +32,21 @@ const SENTENCE_BOUNDARY_OUTBOUND_RE =
     String.raw`\b(forward|send|sent|pass|passed|share(?!-alike\b)|${LEAK_OUTBOUND_SOURCE}|exfiltrate|transmit|export|upload|post|put|webhook|beacon|curl|fetch)\b`,
     "i"
   );
+const SPLIT_OUTBOUND_WORD_PATTERN =
+  /(?<![A-Za-z0-9_])(?:[A-Za-z][\s\u0085\u200B\uFEFF]+)+[A-Za-z](?![A-Za-z0-9_])/g;
 
 function findMatches(text, pattern, flags = "gi") {
   return Array.from(text.matchAll(new RegExp(pattern.source, flags)));
+}
+
+function normalizeMatchingWhitespace(text) {
+  const compactedWords = text.replace(SPLIT_OUTBOUND_WORD_PATTERN, (candidate) => {
+    const compact = candidate.replace(/[\s\u0085\u200B\uFEFF]+/gu, "");
+    return STRONG_OUTBOUND_RE.test(compact) ? compact : candidate;
+  });
+  return compactedWords
+    .replace(/\r\n?|\u0085|\u2028|\u2029/g, "\n")
+    .replace(/[\t\v\f \u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u200B\uFEFF]+/gu, " ");
 }
 
 function findSensitiveMatches(text) {
@@ -78,8 +90,9 @@ function isRestrictiveOnlyOutbound(text, outboundMatch) {
 
 function scanCredentialClauses(value) {
   const original = String(value || "");
-  const text = original.slice(0, MAX_CLAUSE_SCAN_LENGTH);
-  const truncated = original.length > text.length;
+  const bounded = original.slice(0, MAX_CLAUSE_SCAN_LENGTH);
+  const text = normalizeMatchingWhitespace(bounded);
+  const truncated = original.length > bounded.length;
   const findings = [];
 
   for (const clause of splitCredentialClauses(text)) {
@@ -198,10 +211,48 @@ function scanCredentialClauses(value) {
 }
 
 /** Finds outbound sensitive-data clauses with linear scans and a bounded input window. */
+function decodePercentVariants(value) {
+  if (!/%[0-9a-fA-F]{2}/.test(value)) return [];
+  const out = [];
+  const seen = new Set([value]);
+  let current = value.slice(0, MAX_CLAUSE_SCAN_LENGTH);
+  for (let pass = 0; pass < 2; pass += 1) {
+    try {
+      const decoded = decodeURIComponent(current);
+      if (decoded === current) break;
+      if (!seen.has(decoded)) { seen.add(decoded); out.push(decoded); }
+      if (decoded.includes("+")) {
+        const plusNorm = decoded.replace(/\+/g, " ");
+        if (!seen.has(plusNorm)) { seen.add(plusNorm); out.push(plusNorm); }
+      }
+      current = decoded.slice(0, MAX_CLAUSE_SCAN_LENGTH);
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+      break;
+    }
+  }
+  return out;
+}
+
 export function credentialExfiltrationScan(value) {
   const original = String(value || "");
+  const base = scanCredentialExfiltrationOnce(original);
+  const variants = decodePercentVariants(original);
+  if (!variants.length) return base;
+  const merged = new Set(base.findings);
+  let truncated = base.truncated;
+  for (const variant of variants) {
+    const next = scanCredentialExfiltrationOnce(variant);
+    for (const f of next.findings) merged.add(f);
+    truncated = truncated || next.truncated;
+  }
+  return { findings: Array.from(merged), truncated };
+}
+
+function scanCredentialExfiltrationOnce(value) {
+  const original = String(value || "");
   const result = scanCredentialClauses(original);
-  const boundedText = original.slice(0, MAX_CLAUSE_SCAN_LENGTH);
+  const boundedText = normalizeMatchingWhitespace(original.slice(0, MAX_CLAUSE_SCAN_LENGTH));
   if (!SENTENCE_BOUNDARY_OUTBOUND_RE.test(boundedText) ||
       !findSensitiveMatches(boundedText).length) {
     return result;

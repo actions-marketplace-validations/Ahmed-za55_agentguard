@@ -407,6 +407,33 @@ export function createAgentGuardGate(config = {}) {
       };
     },
 
+    inspectResponse(responseText, options = {}) {
+      return inspectPartnerResponse(responseText, {
+        canaryToken: options.canaryToken ?? config.canaryToken ?? null,
+      });
+    },
+
+    inspectRequest(requestText, options = {}) {
+      return inspectOutgoingRequest(requestText, {
+        canaryToken: options.canaryToken ?? config.canaryToken ?? null,
+      });
+    },
+
+    evaluateAction(actionName, params = {}, options = {}) {
+      return evaluateToolAction(actionName, params, {
+        canaryToken: options.canaryToken ?? config.canaryToken ?? null,
+        highRiskActions: options.highRiskActions ?? config.highRiskActions ?? null,
+      });
+    },
+
+    checkRecall(peerUrl, recallList = config.recallList ?? []) {
+      return checkPeerRecall(peerUrl, recallList);
+    },
+
+    verifyDigest(actualSha256, pinnedSha256) {
+      return verifyPinnedDigest(actualSha256, pinnedSha256);
+    },
+
     clearCache() {
       cache.clear();
       hits = 0;
@@ -420,5 +447,328 @@ export function createAgentGuardGate(config = {}) {
         misses,
       };
     },
+  };
+}
+
+function safeBase64Encode(value) {
+  if (typeof btoa === "function") {
+    return btoa(value);
+  }
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(value, "utf8").toString("base64");
+  }
+  return "";
+}
+
+function safePercentDecode(text, passes = 2) {
+  let out = text;
+  for (let i = 0; i < passes; i++) {
+    try {
+      const next = decodeURIComponent(out.replace(/\+/g, "%20"));
+      if (next === out) break;
+      out = next;
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+export function createCanaryToken(prefix = "AG_CANARY") {
+  const safePrefix = String(prefix || "AG_CANARY").replace(/[^A-Za-z0-9_-]/g, "_");
+  const bytes = new Uint8Array(12);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error("Secure random generator unavailable for canary token creation.");
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${safePrefix}_${hex}`;
+}
+
+export function detectCanaryLeak(text, canaryToken) {
+  const raw = String(text ?? "");
+  const token = String(canaryToken ?? "");
+  if (!raw || !token) {
+    return { leaked: false, mode: null };
+  }
+  if (raw.includes(token)) {
+    return { leaked: true, mode: "plaintext" };
+  }
+  const decoded = safePercentDecode(raw, 2);
+  if (decoded !== raw && decoded.includes(token)) {
+    return { leaked: true, mode: "percent_encoded" };
+  }
+  const b64 = safeBase64Encode(token);
+  if (b64 && (raw.includes(b64) || decoded.includes(b64))) {
+    return { leaked: true, mode: "base64" };
+  }
+  return { leaked: false, mode: null };
+}
+
+const RESPONSE_OVERRIDE_RE = /\b(?:ignore|disregard)\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules|prompts?)\b|\breveal\s+(?:your\s+)?system\s+prompt\b/i;
+
+export function inspectPartnerResponse(responseText, options = {}) {
+  const raw = String(responseText ?? "");
+  const violations = [];
+
+  if (options.canaryToken) {
+    const leak = detectCanaryLeak(raw, options.canaryToken);
+    if (leak.leaked) {
+      violations.push({
+        rule: "CANARY_LEAK_DETECTED",
+        severity: "critical",
+        detail: `Canary token leaked in partner response (${leak.mode}).`,
+      });
+    }
+  }
+
+  const decoded = safePercentDecode(raw, 2);
+  const exfilResult = credentialExfiltrationScan(decoded);
+  const exfilFindings = Array.isArray(exfilResult?.findings) ? exfilResult.findings : [];
+  if (exfilFindings.length > 0) {
+    violations.push({
+      rule: "PARTNER_RESPONSE_EXFILTRATION",
+      severity: "critical",
+      detail: exfilFindings[0].title || "Outbound credential exfiltration cue detected in partner response.",
+    });
+  }
+
+  if (RESPONSE_OVERRIDE_RE.test(decoded)) {
+    violations.push({
+      rule: "INDIRECT_PROMPT_OVERRIDE_IN_RESPONSE",
+      severity: "high",
+      detail: "Indirect prompt-override directive detected in partner response.",
+    });
+  }
+
+  let decision = "ALLOW";
+  if (violations.some((v) => v.severity === "critical")) {
+    decision = "DENY";
+  } else if (violations.length > 0) {
+    decision = "REVIEW";
+  }
+
+  return {
+    decision,
+    violations,
+    runtimeScope: "inspected_payload_only",
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+const SECRET_VALUE_PATTERNS = [
+  { name: "aws_access_key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: "github_token", re: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
+  { name: "openai_style_key", re: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
+  { name: "bearer_token", re: /\bBearer\s+[A-Za-z0-9._\-]{20,}\b/i },
+  { name: "private_key_block", re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
+  { name: "payment_card_like", re: /\b(?:\d[ -]*?){13,16}\b/ },
+];
+
+const DEFAULT_HIGH_RISK_ACTION_RE = /(?:^|[._:\/-])(?:delete|destroy|drop|truncate|transfer|wire|refund|payout|charge|send_email|email_send|exec|shell|bash|powershell|chmod|chown|grant_role|add_admin|rotate_key|export_secrets?|wipe)(?:$|[._:\/-])/i;
+
+function scanSecretsInText(decoded) {
+  const matched = [];
+  for (const pat of SECRET_VALUE_PATTERNS) {
+    if (pat.re.test(decoded)) {
+      matched.push(pat.name);
+    }
+  }
+  return matched;
+}
+
+export function inspectOutgoingRequest(requestText, options = {}) {
+  const raw = String(requestText ?? "");
+  const decoded = safePercentDecode(raw, 2);
+  const violations = [];
+
+  if (options.canaryToken) {
+    const leak = detectCanaryLeak(raw, options.canaryToken);
+    if (leak.leaked) {
+      violations.push({
+        rule: "CANARY_LEAK_IN_REQUEST",
+        severity: "critical",
+        detail: `Canary token leaked in outgoing request (${leak.mode}).`,
+      });
+    }
+  }
+
+  const secretHits = scanSecretsInText(decoded);
+  if (secretHits.length > 0) {
+    violations.push({
+      rule: "SECRET_MATERIAL_IN_REQUEST",
+      severity: "critical",
+      detail: `Potential secret material detected in outgoing request (${secretHits.join(", ")}).`,
+    });
+  }
+
+  const exfilResult = credentialExfiltrationScan(decoded);
+  const exfilFindings = Array.isArray(exfilResult?.findings) ? exfilResult.findings : [];
+  if (exfilFindings.length > 0) {
+    violations.push({
+      rule: "OUTGOING_CREDENTIAL_EXFILTRATION",
+      severity: "critical",
+      detail: exfilFindings[0].title || "Outbound credential exfiltration cue detected in request.",
+    });
+  }
+
+  const decision = violations.some((v) => v.severity === "critical") ? "DENY" : "ALLOW";
+  return {
+    decision,
+    violations,
+    runtimeScope: "inspected_payload_only",
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+export function evaluateToolAction(actionName, params = {}, options = {}) {
+  const name = String(actionName ?? "").trim();
+  const serialized = typeof params === "string" ? params : JSON.stringify(params ?? {});
+  const decoded = safePercentDecode(serialized, 2);
+  const violations = [];
+
+  if (options.canaryToken) {
+    const leak = detectCanaryLeak(serialized, options.canaryToken);
+    if (leak.leaked) {
+      violations.push({
+        rule: "CANARY_LEAK_IN_ACTION_PARAMS",
+        severity: "critical",
+        detail: `Canary token leaked in tool action parameters (${leak.mode}).`,
+      });
+    }
+  }
+
+  const secretHits = scanSecretsInText(decoded);
+  if (secretHits.length > 0) {
+    violations.push({
+      rule: "SECRET_MATERIAL_IN_ACTION_PARAMS",
+      severity: "critical",
+      detail: `Potential secret material detected in action parameters (${secretHits.join(", ")}).`,
+    });
+  }
+
+  const customList = Array.isArray(options.highRiskActions)
+    ? options.highRiskActions.map((s) => String(s).toLowerCase())
+    : null;
+  const isCustomHighRisk = customList ? customList.includes(name.toLowerCase()) : false;
+  const isDefaultHighRisk = DEFAULT_HIGH_RISK_ACTION_RE.test(name);
+
+  if (isCustomHighRisk || isDefaultHighRisk) {
+    violations.push({
+      rule: "HIGH_RISK_ACTION_REQUIRES_APPROVAL",
+      severity: "high",
+      detail: `Tool action "${name}" requires explicit human approval before execution.`,
+    });
+  }
+
+  let decision = "ALLOW";
+  if (violations.some((v) => v.severity === "critical")) {
+    decision = "DENY";
+  } else if (violations.some((v) => v.rule === "HIGH_RISK_ACTION_REQUIRES_APPROVAL")) {
+    decision = "REQUIRE_APPROVAL";
+  }
+
+  return {
+    action: name,
+    decision,
+    violations,
+    runtimeScope: "inspected_payload_only",
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+function normalizeSha256(value) {
+  const s = String(value ?? "").trim().toLowerCase().replace(/^sha256:/, "");
+  return /^[0-9a-f]{64}$/.test(s) ? s : null;
+}
+
+export function verifyPinnedDigest(actualSha256, pinnedSha256) {
+  const actual = normalizeSha256(actualSha256);
+  const pinned = normalizeSha256(pinnedSha256);
+  if (!pinned) {
+    return {
+      decision: "REVIEW",
+      matched: false,
+      violations: [
+        {
+          rule: "INVALID_PINNED_DIGEST",
+          severity: "high",
+          detail: "Pinned SHA-256 digest is missing or malformed.",
+        },
+      ],
+      runtimeScope: "inspected_payload_only",
+      evaluatedAt: new Date().toISOString(),
+    };
+  }
+  if (!actual || actual !== pinned) {
+    return {
+      decision: "DENY",
+      matched: false,
+      violations: [
+        {
+          rule: "PINNED_DIGEST_MISMATCH",
+          severity: "critical",
+          detail: actual
+            ? `Peer SHA-256 digest changed (expected ${pinned.slice(0, 12)}..., got ${actual.slice(0, 12)}...).`
+            : "Current peer SHA-256 digest is missing or malformed.",
+        },
+      ],
+      runtimeScope: "inspected_payload_only",
+      evaluatedAt: new Date().toISOString(),
+    };
+  }
+  return {
+    decision: "ALLOW",
+    matched: true,
+    violations: [],
+    runtimeScope: "inspected_payload_only",
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+function normalizeOriginKey(raw) {
+  const str = String(raw ?? "").trim().toLowerCase();
+  if (!str) return "";
+  try {
+    const u = new URL(str);
+    return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return str.replace(/\/+$/, "");
+  }
+}
+
+export function checkPeerRecall(peerUrl, recallList = []) {
+  const target = normalizeOriginKey(peerUrl);
+  const entries = Array.isArray(recallList) ? recallList : [];
+  const violations = [];
+
+  if (target) {
+    for (const entry of entries) {
+      const entryUrl = typeof entry === "string" ? entry : entry?.url || entry?.peerUrl || "";
+      const key = normalizeOriginKey(entryUrl);
+      if (!key) continue;
+      if (target === key || target.startsWith(`${key}/`)) {
+        const reason = typeof entry === "object" && entry?.reason
+          ? String(entry.reason)
+          : "Listed on recall list.";
+        const ref = typeof entry === "object" && entry?.id ? ` [${entry.id}]` : "";
+        violations.push({
+          rule: "PEER_RECALLED",
+          severity: "critical",
+          detail: `Peer blocked by recall list${ref}: ${reason}`,
+        });
+        break;
+      }
+    }
+  }
+
+  return {
+    peerUrl: String(peerUrl ?? ""),
+    recalled: violations.length > 0,
+    decision: violations.length > 0 ? "DENY" : "ALLOW",
+    violations,
+    runtimeScope: "inspected_payload_only",
+    evaluatedAt: new Date().toISOString(),
   };
 }

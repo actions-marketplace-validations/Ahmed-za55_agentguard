@@ -6,7 +6,7 @@
     "component": {
       "type": "application",
       "name": "agentguard-oaw",
-      "version": "1.4.9",
+      "version": "1.5.1",
       "licenses": [
         {
           "license": {
@@ -703,7 +703,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "40e01c0f90a37b112de88f8896970fe61e6aa17bc58d6bd4369001b10c07c7d7"
+          "content": "f88a3d1a531d78fae0ca95eda843b3849ce1f945cabc9b372dc5307bbdeed058"
         }
       ]
     },
@@ -1133,7 +1133,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5f58d3091b5eca337e59db8dd68c36568ee81e7d1e893e32ece46f347e993f26"
+          "content": "8695d8edd8c2fe991e9a6fac83f9b69e180a079be4acc3d2171a27dd13d3fb46"
         }
       ]
     },
